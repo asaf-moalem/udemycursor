@@ -1,0 +1,271 @@
+---
+alwaysApply: true
+description: "Strict guidelines for Drizzle ORM database operations and queries"
+---
+
+# Drizzle Database Interaction Rules
+
+This project uses **Drizzle ORM** with PostgreSQL (Neon) for all database operations. Follow these strict guidelines for all database interactions.
+
+## Core Principles
+
+### 1. Always Use the Established Schema
+- **NEVER** write raw SQL queries or use any other ORM
+- **ALWAYS** use the schema defined in `src/db/schema.ts`
+- **ALWAYS** import tables from the schema: `import { decksTable, cardsTable } from '@/db/schema'`
+
+### 2. Use Predefined Query Functions
+- **ALWAYS** use query functions from `src/db/queries.ts` when available
+- **NEVER** bypass the query layer with direct database calls
+- If a query doesn't exist, add it to the appropriate section in `queries.ts`
+
+### 3. Type Safety is Mandatory
+- **ALWAYS** use the types from `src/db/types.ts`
+- **NEVER** use `any` types for database operations
+- Use `$inferSelect` and `$inferInsert` types from the schema
+
+## Database Connection
+
+### Import Pattern
+```typescript
+import { db } from '@/db/index';
+import { deckQueries, cardQueries, flashcardQueries } from '@/db/queries';
+import type { Deck, NewDeck, Card, NewCard } from '@/db/types';
+```
+
+### Never Direct Database Access
+```typescript
+// ❌ WRONG - Never do this
+import { db } from '@/db/index';
+const result = await db.select().from(decksTable);
+
+// ✅ CORRECT - Use query functions
+import { deckQueries } from '@/db/queries';
+const result = await deckQueries.getByUserId(userId);
+```
+
+## Query Patterns
+
+### Deck Operations
+```typescript
+// Get user's decks
+const decks = await deckQueries.getByUserId(userId);
+
+// Get deck with card count
+const decksWithStats = await deckQueries.getWithCardCount(userId);
+
+// Create a deck
+const newDeck: NewDeck = { name, description, userId };
+const deck = await deckQueries.create(newDeck);
+
+// Update a deck
+const updatedDeck = await deckQueries.update(deckId, { name: newName });
+
+// Delete a deck
+await deckQueries.delete(deckId);
+```
+
+### Card Operations
+```typescript
+// Get cards for a deck
+const cards = await cardQueries.getByDeckId(deckId);
+
+// Create a card
+const newCard: NewCard = { deckId, front, back };
+const card = await cardQueries.create(newCard);
+
+// Create multiple cards
+const cards: NewCard[] = [...];
+const createdCards = await cardQueries.createMany(cards);
+
+// Get random cards for study
+const studyCards = await cardQueries.getRandomFromDeck(deckId, 10);
+```
+
+### Combined Operations
+```typescript
+// Get deck with all cards
+const deckWithCards = await flashcardQueries.getDeckWithCards(deckId);
+
+// Get user stats
+const userStats = await flashcardQueries.getUserDecksWithStats(userId);
+```
+
+## Type Usage
+
+### Schema Types
+```typescript
+import type { Deck, NewDeck, Card, NewCard, DeckWithCards } from '@/db/types';
+
+// For selecting data
+const deck: Deck = await deckQueries.getById(deckId);
+
+// For inserting data
+const newDeck: NewDeck = { name, description, userId };
+
+// For extended operations
+const deckWithCards: DeckWithCards | null = await flashcardQueries.getDeckWithCards(deckId);
+```
+
+### Partial Updates
+```typescript
+// Use Partial<> for updates
+const updates: Partial<NewDeck> = { name: newName };
+await deckQueries.update(deckId, updates);
+```
+
+## Adding New Queries
+
+### When to Add New Queries
+- When you need a database operation not covered by existing queries
+- When you need complex joins or aggregations
+- When you need optimized queries for specific use cases
+
+### Query Organization
+```typescript
+// Add to appropriate section in src/db/queries.ts
+export const deckQueries = {
+  // ... existing queries
+
+  // New query with descriptive name
+  getRecentlyStudied: async (userId: string, limit: number = 5) => {
+    return await db
+      .select()
+      .from(decksTable)
+      .where(eq(decksTable.userId, userId))
+      .orderBy(desc(decksTable.updatedAt))
+      .limit(limit);
+  },
+};
+```
+
+### Query Naming Convention
+- Use descriptive, action-based names: `getByUserId`, `createMany`, `getWithCardCount`
+- Group by entity: `deckQueries`, `cardQueries`, `flashcardQueries`
+- Use async/await consistently
+
+## Database Migrations
+
+### Schema Changes
+1. **ALWAYS** update `src/db/schema.ts` first
+2. Generate migration: `npx drizzle-kit generate`
+3. Review generated SQL in `drizzle/` folder
+4. Apply migration: `npx drizzle-kit migrate`
+
+### Migration Best Practices
+- **NEVER** edit generated migration files directly
+- **ALWAYS** test migrations on development database first
+- Add descriptive comments for complex schema changes
+- Update types in `src/db/types.ts` after schema changes
+
+## Error Handling
+
+### Query Error Patterns
+```typescript
+// Handle not found cases
+const deck = await deckQueries.getById(deckId);
+if (!deck) {
+  throw new Error(`Deck with id ${deckId} not found`);
+}
+
+// Handle user authorization
+const deck = await deckQueries.getById(deckId);
+if (deck?.userId !== userId) {
+  throw new Error('Unauthorized access to deck');
+}
+```
+
+### Transaction Patterns
+```typescript
+// For complex operations requiring transactions
+import { db } from '@/db/index';
+
+await db.transaction(async (tx) => {
+  const deck = await tx.insert(decksTable).values(newDeck).returning();
+  await tx.insert(cardsTable).values(cardsForDeck).returning();
+});
+```
+
+## Performance Guidelines
+
+### Efficient Queries
+- Use `select()` with specific fields when you don't need all columns
+- Use `leftJoin()` for optional relationships
+- Use `limit()` for paginated results
+- Use appropriate indexes (define in schema)
+
+### Query Optimization
+```typescript
+// ✅ Select only needed fields
+const decks = await db
+  .select({
+    id: decksTable.id,
+    name: decksTable.name,
+    cardCount: count(cardsTable.id)
+  })
+  .from(decksTable)
+  .leftJoin(cardsTable, eq(cardsTable.deckId, decksTable.id))
+  .groupBy(decksTable.id);
+```
+
+## Security Guidelines
+
+### Input Validation
+- **ALWAYS** validate user input before database operations
+- Use Drizzle's built-in validation where possible
+- Sanitize user-provided data
+
+### User Data Isolation
+```typescript
+// ✅ Always filter by userId for user-specific data
+const userDecks = await deckQueries.getByUserId(userId);
+
+// ❌ Never expose all data
+const allDecks = await db.select().from(decksTable); // FORBIDDEN
+```
+
+## Common Anti-Patterns to Avoid
+
+### ❌ Don't Do These
+```typescript
+// Raw SQL queries
+await db.execute(sql`SELECT * FROM decks`);
+
+// Bypassing type safety
+const deck: any = await deckQueries.getById(deckId);
+
+// Direct table operations
+await db.insert(decksTable).values(data);
+
+// Missing error handling
+const deck = await deckQueries.getById(deckId);
+console.log(deck.name); // Could throw if deck is null
+```
+
+### ✅ Do These Instead
+```typescript
+// Use query functions
+const decks = await deckQueries.getByUserId(userId);
+
+// Proper type usage
+const deck: Deck | null = await deckQueries.getById(deckId);
+
+// Use existing query patterns
+const newDeck = await deckQueries.create(deckData);
+
+// Proper error handling
+const deck = await deckQueries.getById(deckId);
+if (!deck) throw new Error('Deck not found');
+```
+
+## Summary Checklist
+
+Before any database operation, ensure:
+- [ ] Using types from `@/db/types`
+- [ ] Using queries from `@/db/queries`
+- [ ] Importing from established patterns
+- [ ] Handling errors appropriately
+- [ ] Following security guidelines
+- [ ] Using proper TypeScript types
+- [ ] Not bypassing the query layer
+- [ ] Not writing raw SQL

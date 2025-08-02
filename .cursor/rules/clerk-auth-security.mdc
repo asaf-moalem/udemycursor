@@ -1,0 +1,438 @@
+---
+alwaysApply: true
+description: "Security rules for Clerk authentication and user data isolation"
+---
+
+# Cursor Rules for Clerk-Authenticated Application
+
+## Authentication & Authorization
+
+### Core Principle: User Data Isolation
+**CRITICAL**: Users can ONLY access data that belongs to them. Every database operation MUST include user ownership verification.
+
+### Clerk Integration Rules
+
+1. **Always use server-side auth check**
+   ```typescript
+   import { auth } from "@clerk/nextjs/server";
+   
+   // Get current user
+   const { userId } = await auth();
+   if (!userId) {
+     throw new Error("Unauthorized");
+   }
+   ```
+
+2. **Never trust client-side user IDs**
+   - Always get `userId` from `auth()` server-side
+   - Never accept `userId` as a parameter from client requests
+   - Validate ownership before ANY database operation
+
+## Database Security Rules
+
+### Deck Operations Security
+
+1. **Creating Decks**
+   ```typescript
+   // ✅ CORRECT - Always use authenticated userId
+   const { userId } = await auth();
+   const deck = await deckQueries.create({
+     name: "My Deck",
+     description: "Description", 
+     userId, // From auth, not client
+   });
+   ```
+
+2. **Reading Decks**
+   ```typescript
+   // ✅ CORRECT - Filter by authenticated user
+   const userDecks = await deckQueries.getByUserId(userId);
+   
+   // ❌ WRONG - Direct ID access without ownership check
+   const deck = await deckQueries.getById(deckId);
+   
+   // ✅ CORRECT - Verify ownership first
+   const deck = await deckQueries.getById(deckId);
+   if (!deck || deck.userId !== userId) {
+     throw new Error("Deck not found or access denied");
+   }
+   ```
+
+3. **Updating/Deleting Decks**
+   ```typescript
+   // ✅ CORRECT - Always verify ownership first
+   const existingDeck = await deckQueries.getById(deckId);
+   if (!existingDeck || existingDeck.userId !== userId) {
+     throw new Error("Deck not found or access denied");
+   }
+   await deckQueries.update(deckId, updates);
+   ```
+
+### Card Operations Security
+
+1. **Accessing Cards**
+   ```typescript
+   // ❌ WRONG - Direct card access without deck ownership check
+   const card = await cardQueries.getById(cardId);
+   
+   // ✅ CORRECT - Verify deck ownership first
+   const card = await cardQueries.getById(cardId);
+   if (!card) throw new Error("Card not found");
+   
+   const deck = await deckQueries.getById(card.deckId);
+   if (!deck || deck.userId !== userId) {
+     throw new Error("Access denied");
+   }
+   ```
+
+2. **Creating Cards**
+   ```typescript
+   // ✅ CORRECT - Verify deck ownership before creating cards
+   const deck = await deckQueries.getById(deckId);
+   if (!deck || deck.userId !== userId) {
+     throw new Error("Deck not found or access denied");
+   }
+   
+   const card = await cardQueries.create({
+     deckId,
+     front: "Question",
+     back: "Answer"
+   });
+   ```
+
+### Required Security Functions
+
+Create these helper functions in `src/db/auth-helpers.ts`:
+
+```typescript
+import { auth } from "@clerk/nextjs/server";
+import { deckQueries, cardQueries } from "./queries";
+
+export async function requireAuth() {
+  const { userId } = await auth();
+  if (!userId) {
+    throw new Error("Authentication required");
+  }
+  return userId;
+}
+
+export async function requireDeckOwnership(deckId: number) {
+  const userId = await requireAuth();
+  const deck = await deckQueries.getById(deckId);
+  
+  if (!deck || deck.userId !== userId) {
+    throw new Error("Deck not found or access denied");
+  }
+  
+  return { userId, deck };
+}
+
+export async function requireCardOwnership(cardId: number) {
+  const userId = await requireAuth();
+  const card = await cardQueries.getById(cardId);
+  
+  if (!card) {
+    throw new Error("Card not found");
+  }
+  
+  const deck = await deckQueries.getById(card.deckId);
+  if (!deck || deck.userId !== userId) {
+    throw new Error("Access denied");
+  }
+  
+  return { userId, card, deck };
+}
+```
+
+## API Routes Security
+
+### Route Protection Pattern
+```typescript
+// app/api/decks/route.ts
+import { requireAuth } from "@/db/auth-helpers";
+
+export async function GET() {
+  try {
+    const userId = await requireAuth();
+    const decks = await deckQueries.getByUserId(userId);
+    return Response.json(decks);
+  } catch (error) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const userId = await requireAuth();
+    const body = await request.json();
+    
+    const deck = await deckQueries.create({
+      ...body,
+      userId, // Override any client-provided userId
+    });
+    
+    return Response.json(deck);
+  } catch (error) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+}
+```
+
+### Dynamic Route Protection
+```typescript
+// app/api/decks/[id]/route.ts
+import { requireDeckOwnership } from "@/db/auth-helpers";
+
+export async function GET(
+  request: Request,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const deckId = parseInt(params.id);
+    const { deck } = await requireDeckOwnership(deckId);
+    return Response.json(deck);
+  } catch (error) {
+    return Response.json({ error: "Not found" }, { status: 404 });
+  }
+}
+
+export async function PUT(
+  request: Request,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const deckId = parseInt(params.id);
+    const body = await request.json();
+    const { userId } = await requireDeckOwnership(deckId);
+    
+    const updatedDeck = await deckQueries.update(deckId, {
+      ...body,
+      userId, // Ensure userId cannot be changed
+    });
+    
+    return Response.json(updatedDeck);
+  } catch (error) {
+    return Response.json({ error: "Not found" }, { status: 404 });
+  }
+}
+
+export async function DELETE(
+  request: Request,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const deckId = parseInt(params.id);
+    await requireDeckOwnership(deckId);
+    await deckQueries.delete(deckId);
+    return Response.json({ success: true });
+  } catch (error) {
+    return Response.json({ error: "Not found" }, { status: 404 });
+  }
+}
+```
+
+## Query Security Updates Required
+
+Update `src/db/queries.ts` to include secure versions:
+
+```typescript
+// Add to deckQueries
+getByIdSecure: async (id: number, userId: string) => {
+  const result = await db
+    .select()
+    .from(decksTable)
+    .where(and(eq(decksTable.id, id), eq(decksTable.userId, userId)));
+  return result[0] || null;
+},
+
+updateSecure: async (id: number, userId: string, updates: Partial<typeof decksTable.$inferInsert>) => {
+  const [updatedDeck] = await db
+    .update(decksTable)
+    .set({ ...updates, updatedAt: new Date() })
+    .where(and(eq(decksTable.id, id), eq(decksTable.userId, userId)))
+    .returning();
+  return updatedDeck;
+},
+
+deleteSecure: async (id: number, userId: string) => {
+  const result = await db
+    .delete(decksTable)
+    .where(and(eq(decksTable.id, id), eq(decksTable.userId, userId)))
+    .returning();
+  return result.length > 0;
+},
+
+// Add to cardQueries
+getByDeckIdSecure: async (deckId: number, userId: string) => {
+  // First verify deck ownership
+  const deck = await deckQueries.getByIdSecure(deckId, userId);
+  if (!deck) throw new Error("Deck not found or access denied");
+  
+  return await db
+    .select()
+    .from(cardsTable)
+    .where(eq(cardsTable.deckId, deckId))
+    .orderBy(desc(cardsTable.createdAt));
+},
+
+getByIdSecure: async (id: number, userId: string) => {
+  const result = await db
+    .select({
+      card: cardsTable,
+      deck: decksTable,
+    })
+    .from(cardsTable)
+    .innerJoin(decksTable, eq(cardsTable.deckId, decksTable.id))
+    .where(and(eq(cardsTable.id, id), eq(decksTable.userId, userId)));
+  
+  return result[0]?.card || null;
+},
+
+updateSecure: async (id: number, userId: string, updates: Partial<typeof cardsTable.$inferInsert>) => {
+  // First verify ownership through deck
+  const card = await cardQueries.getByIdSecure(id, userId);
+  if (!card) throw new Error("Card not found or access denied");
+  
+  const [updatedCard] = await db
+    .update(cardsTable)
+    .set({ ...updates, updatedAt: new Date() })
+    .where(eq(cardsTable.id, id))
+    .returning();
+  return updatedCard;
+},
+
+deleteSecure: async (id: number, userId: string) => {
+  // First verify ownership through deck
+  const card = await cardQueries.getByIdSecure(id, userId);
+  if (!card) throw new Error("Card not found or access denied");
+  
+  const result = await db
+    .delete(cardsTable)
+    .where(eq(cardsTable.id, id))
+    .returning();
+  return result.length > 0;
+},
+```
+
+## Frontend Security Rules
+
+### Component Authentication
+```typescript
+import { useUser } from "@clerk/nextjs";
+
+export default function ProtectedComponent() {
+  const { isLoaded, isSignedIn, user } = useUser();
+  
+  if (!isLoaded) return <div>Loading...</div>;
+  if (!isSignedIn) return <div>Please sign in</div>;
+  
+  // Component content here
+}
+```
+
+### Server Component Authentication
+```typescript
+import { auth } from "@clerk/nextjs/server";
+import { redirect } from "next/navigation";
+
+export default async function ProtectedPage() {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    redirect("/sign-in");
+  }
+  
+  // Page content here
+}
+```
+
+## Testing Security Rules
+
+### Unit Test Pattern
+```typescript
+describe("Deck Security", () => {
+  it("should not allow users to access other users' decks", async () => {
+    const user1Deck = await deckQueries.create({
+      name: "User 1 Deck",
+      userId: "user_1"
+    });
+    
+    // Attempt to access with different user
+    const result = await deckQueries.getByIdSecure(user1Deck.id, "user_2");
+    expect(result).toBeNull();
+  });
+
+  it("should allow users to access their own decks", async () => {
+    const userDeck = await deckQueries.create({
+      name: "My Deck",
+      userId: "user_1"
+    });
+    
+    const result = await deckQueries.getByIdSecure(userDeck.id, "user_1");
+    expect(result).toBeTruthy();
+    expect(result.name).toBe("My Deck");
+  });
+});
+```
+
+## Common Violations to Avoid
+
+1. ❌ **Never do this**: `deckQueries.getById(req.body.deckId)`
+2. ❌ **Never accept**: User ID from client requests
+3. ❌ **Never skip**: Ownership verification on updates/deletes
+4. ❌ **Never expose**: Other users' data in API responses
+5. ❌ **Never trust**: Client-side authentication state for server operations
+6. ❌ **Never use**: Insecure query methods in API routes
+7. ❌ **Never expose**: Database IDs without ownership checks
+
+## Middleware Security
+
+Ensure your middleware is properly configured:
+
+```typescript
+// src/middleware.ts
+import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
+
+const isProtectedRoute = createRouteMatcher([
+  "/dashboard(.*)",
+  "/api/decks(.*)",
+  "/api/cards(.*)",
+]);
+
+export default clerkMiddleware((auth, req) => {
+  if (isProtectedRoute(req)) auth().protect();
+});
+
+export const config = {
+  matcher: [
+    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    "/(api|trpc)(.*)",
+  ],
+};
+```
+
+## Environment Security
+
+Ensure these environment variables are set:
+- `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
+- `CLERK_SECRET_KEY`
+- `DATABASE_URL`
+
+Never expose the secret key on the client side.
+
+## Security Checklist
+
+Before deploying any feature:
+
+- [ ] All API routes use `requireAuth()` or ownership helpers
+- [ ] Database queries verify user ownership
+- [ ] No direct database ID access without ownership checks
+- [ ] User IDs come from server-side auth, never client
+- [ ] Error messages don't leak information about other users' data
+- [ ] Frontend components handle unauthenticated states
+- [ ] Middleware protects all necessary routes
+- [ ] Environment variables are properly set
+
+---
+
+**Remember**: Security is not optional. Every database operation MUST verify user ownership. When in doubt, deny access.

@@ -1,0 +1,118 @@
+# Cursor Rules for Next.js Project
+
+## Database Operations
+
+### Data Retrieval
+- **ALWAYS** use Server Components for data retrieval
+- Data fetching must happen on the server side
+- Use async/await patterns in Server Components
+- Import database queries directly in Server Components
+
+### Data Mutations (Create, Update, Delete)
+- **ALWAYS** use Server Actions for database mutations
+- Create dedicated server action functions for each mutation type
+- Use the `"use server"` directive at the top of server action files
+- Export server actions from dedicated files (e.g., `actions/user-actions.ts`)
+
+### Data Validation
+- **ALWAYS** use Zod for data validation
+- Create Zod schemas for all data structures
+- Validate all incoming data before processing
+- Use TypeScript types derived from Zod schemas with `z.infer<typeof schema>`
+
+### Server Action Parameters
+- **NEVER** use `FormData` as a parameter type for server actions
+- **ALWAYS** define proper TypeScript types for server action parameters
+- **ALWAYS** validate server action parameters using Zod
+- Use Zod schemas to parse and validate data before processing
+
+## Code Examples
+
+### Server Component Data Retrieval
+```typescript
+// app/users/page.tsx
+import { getUsers } from '@/db/queries';
+
+export default async function UsersPage() {
+  const users = await getUsers();
+  return (
+    <div>
+      {users.map(user => (
+        <div key={user.id}>{user.name}</div>
+      ))}
+    </div>
+  );
+}
+```
+
+### Server Action with Zod Validation
+```typescript
+// actions/user-actions.ts
+"use server";
+
+import { z } from 'zod';
+import { createUser } from '@/db/queries';
+
+const CreateUserSchema = z.object({
+  name: z.string().min(1),
+  email: z.string().email(),
+});
+
+type CreateUserInput = z.infer<typeof CreateUserSchema>;
+
+export async function createUserAction(data: CreateUserInput) {
+  const validatedData = CreateUserSchema.parse(data);
+  return await createUser(validatedData);
+}
+```
+
+### Client Component calling Server Action
+```typescript
+// components/user-form.tsx
+"use client";
+
+import { createUserAction } from '@/actions/user-actions';
+
+export function UserForm() {
+  const handleSubmit = async (formData: FormData) => {
+    const data = {
+      name: formData.get('name') as string,
+      email: formData.get('email') as string,
+    };
+    
+    await createUserAction(data);
+  };
+
+  return (
+    <form action={handleSubmit}>
+      {/* form fields */}
+    </form>
+  );
+}
+```
+
+## File Structure Guidelines
+
+```
+src/
+├── app/                 # Next.js App Router pages (Server Components)
+├── components/          # Reusable components
+├── actions/            # Server Actions with Zod validation
+├── db/                 # Database queries and schema
+└── lib/                # Utilities and shared logic
+```
+
+## Forbidden Patterns
+
+❌ **DON'T** fetch data in Client Components
+❌ **DON'T** use FormData types in server actions
+❌ **DON'T** skip Zod validation for any data mutations
+❌ **DON'T** perform database operations directly in components
+
+## Required Patterns
+
+✅ **DO** use Server Components for all data fetching
+✅ **DO** use Server Actions for all data mutations
+✅ **DO** validate all data with Zod schemas
+✅ **DO** use proper TypeScript types derived from Zod
+✅ **DO** separate concerns (queries, actions, components)

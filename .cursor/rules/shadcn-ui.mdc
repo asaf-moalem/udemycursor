@@ -1,0 +1,44 @@
+---
+alwaysApply: true
+description: "Guidelines for using shadcn/ui components in this project"
+---
+
+# shadcn/ui Usage Guidelines
+
+This project uses **shadcn/ui** for UI components. Follow these guidelines when working with UI elements:
+
+## Initialization
+
+If shadcn/ui is not initialized in the project, run:
+```bash
+npx shadcn@latest init
+```
+
+This will set up the necessary configuration and file structure for shadcn/ui components.
+
+## Adding Components
+
+When you need a specific shadcn/ui component that isn't installed, use:
+```bash
+npx shadcn@latest add [component-name]
+```
+
+### Examples:
+- For a button component: `npx shadcn@latest add button`
+- For a card component: `npx shadcn@latest add card`
+- For an input component: `npx shadcn@latest add input`
+- For a dialog component: `npx shadcn@latest add dialog`
+
+## Best Practices
+
+1. **Always check** if a component exists before creating custom UI elements
+2. **Use shadcn/ui components** as the primary choice for UI elements
+3. **Install components on-demand** rather than installing all components at once
+4. **Follow shadcn/ui conventions** for styling and component usage
+5. **Reference the official documentation** at https://ui.shadcn.com/ for component APIs and examples
+
+## File Locations
+
+- shadcn/ui components are typically installed in `components/ui/`
+- Configuration is usually stored in `components.json`
+- Styling is managed through CSS variables and Tailwind CSS classes
